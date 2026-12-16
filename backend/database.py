@@ -1,21 +1,33 @@
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.pool import StaticPool
 
-SQLALCHEMY_DATABASE_URL = "sqlite:///./skin_cancer.db"
+from config import settings
 
-# connect_args={"check_same_thread": False} is required for SQLite to support multi-threading in FastAPI
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-)
+engine_kwargs = {}
+if settings.DATABASE_URL.startswith("sqlite"):
+    # Allow the SQLite connection to be used from FastAPI's worker threads
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
+    if settings.DATABASE_URL in ("sqlite://", "sqlite:///:memory:"):
+        # Share one in-memory database across sessions (used by the tests)
+        engine_kwargs["poolclass"] = StaticPool
+
+engine = create_engine(settings.DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 
+
+def init_db():
+    """Create any missing tables. Called once when the API starts."""
+    import db_models  # noqa: F401  (registers the models on Base)
+    Base.metadata.create_all(bind=engine)
+
+
 def get_db():
     """
-    FastAPI dependency that provides a transactional database session.
-    Automatically closes the session after the request is finished.
+    FastAPI dependency that provides a database session and closes it after
+    the request is finished.
     """
     db = SessionLocal()
     try:

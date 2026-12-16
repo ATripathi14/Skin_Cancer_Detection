@@ -1,36 +1,52 @@
+import logging
 import os
+
+import database
+import db_models
 from celery_app import celery_app
+from db_models import TaskStatus, utcnow
 from model import predict_image
+
+logger = logging.getLogger(__name__)
+
+
+def _update_task(task_id: str, **fields):
+    db = database.SessionLocal()
+    try:
+        db.query(db_models.PredictionTask).filter(
+            db_models.PredictionTask.task_id == task_id
+        ).update(fields)
+        db.commit()
+    finally:
+        db.close()
+
 
 @celery_app.task(name="tasks.predict_image_task")
 def predict_image_task(task_id: str, file_path: str):
     """
-    Asynchronous Celery task that:
-    1. Reads the uploaded image file.
-    2. Runs inference using the PyTorch Vision Transformer model.
-    3. Cleans up the image file from the disk to save space.
+    Runs inference on an uploaded image, records the outcome on the task's
+    database row, and always deletes the image afterwards.
     """
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Image file not found at {file_path}")
-        
+    _update_task(task_id, status=TaskStatus.STARTED)
     try:
-        # Read the file contents
         with open(file_path, "rb") as f:
             image_bytes = f.read()
-            
-        # Call the inference logic
         result = predict_image(image_bytes)
+    except Exception as exc:
+        logger.exception("Inference failed for task %s", task_id)
+        _update_task(
+            task_id,
+            status=TaskStatus.FAILURE,
+            error=f"{type(exc).__name__}: {exc}",
+            completed_at=utcnow(),
+        )
+        raise
+    else:
+        _update_task(task_id, status=TaskStatus.SUCCESS, result=result, completed_at=utcnow())
         return result
-        
-    except Exception as e:
-        # Re-raise so Celery result backend records the task as FAILURE
-        raise e
-        
     finally:
-        # Always delete the uploaded image file to prevent disk bloat
         try:
             if os.path.exists(file_path):
                 os.remove(file_path)
-        except Exception as cleanup_err:
-            # Log cleanup errors to stderr/stdout
-            print(f"Warning: Failed to clean up file {file_path}: {cleanup_err}")
+        except OSError:
+            logger.warning("Failed to clean up upload %s", file_path, exc_info=True)

@@ -48,6 +48,16 @@ skin_cancer.db
 *.pth
 *.h5
 
+# Uploaded images awaiting inference
+backend/uploads/
+
+# Test and tool caches
+.pytest_cache/
+
+# IDE settings
+.idea/
+.vscode/
+
 # OS generated files
 .DS_Store
 Thumbs.db
